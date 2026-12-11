@@ -61,6 +61,20 @@ being the date specified in the config, the base_date.
          PATH_GOES_HERE
          use_trajectories: true
 
+With ``trajectory_lag``, every date, the initial conditions included, is read from the single
+run started ``trajectory_lag`` before the date of the forecast. This is for models whose input
+times are not all base dates of the dataset, e.g. a model with 10-minute inputs at -1h, -10m and
+0h started from 3-hourly runs: with ``trajectory_lag: 3h``, a forecast from 12 UTC reads steps
++2h, +2h50m and +3h of the 09 UTC run.
+
+.. code:: yaml
+
+   input:
+      dataset:
+         PATH_GOES_HERE
+         use_trajectories: true
+         trajectory_lag: 3h
+
 ******
  grib
 ******

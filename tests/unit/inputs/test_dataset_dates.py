@@ -280,3 +280,56 @@ class TestLoadForcingsState5D:
         for vi, var in enumerate(VARS):
             expected = np.stack([data[0, vi, 0, 0, :], data[1, vi, 0, 0, :]], axis=0)
             np.testing.assert_array_equal(state["fields"][var], expected)
+
+
+class TestLaggedTrajectory5D:
+    """Test `trajectory_lag`: every date read from the run started `lag` before the reference date."""
+
+    def test_initial_state_from_lagged_run(self):
+        """Input dates before and at the reference date come from steps of one earlier run."""
+        data = _make_5d_data()
+        ds = _MockDataset(data, has_base_dates=True)
+        inp = _make_input(ds, use_trajectories=True, trajectory_lag="12h")
+
+        # reference date _DATES[2]: run _DATES[0], dates at -6h and 0h -> steps 1 and 2
+        dates = [_DATES[2] - np.timedelta64(6, "h"), _DATES[2]]
+        state = inp.create_input_state(dates=dates)
+
+        assert state["date"] == _DATES[2]
+        for vi, var in enumerate(VARS):
+            np.testing.assert_array_equal(state["fields"][var], data[0, vi, 0, 1:3, :])
+
+    def test_forcings_from_lagged_run(self):
+        """Forcings use the run started `lag` before the forecast's reference date."""
+        data = _make_5d_data()
+        ds = _MockDataset(data, has_base_dates=True)
+        inp = _make_input(ds, use_trajectories=True, trajectory_lag="6h")
+
+        # forecast from _DATES[2], now at +6h: run _DATES[1], date _DATES[3] -> step 2
+        current_state = {"date": _DATES[3], "step": np.timedelta64(6, "h")}
+        state = inp.load_forcings_state(dates=[_DATES[3]], current_state=current_state)
+
+        for vi, var in enumerate(VARS):
+            np.testing.assert_array_equal(state["fields"][var], data[1, vi, 0, 2:3, :])
+
+    def test_date_beyond_last_step_raises(self):
+        data = _make_5d_data()
+        ds = _MockDataset(data, has_base_dates=True)
+        inp = _make_input(ds, use_trajectories=True, trajectory_lag="24h")
+
+        # run _DATES[0], date _DATES[4] -> step 4, but only N_STEPS=4 steps (0..3)
+        with pytest.raises(ValueError, match="outside the dataset"):
+            inp.create_input_state(dates=[_DATES[4]])
+
+    def test_date_between_steps_raises(self):
+        data = _make_5d_data()
+        ds = _MockDataset(data, has_base_dates=True)
+        inp = _make_input(ds, use_trajectories=True, trajectory_lag="6h")
+
+        with pytest.raises(ValueError, match="not on a step"):
+            inp.create_input_state(dates=[_DATES[2] - np.timedelta64(3, "h"), _DATES[2]])
+
+    def test_requires_use_trajectories(self):
+        ds = _MockDataset(_make_5d_data(), has_base_dates=True)
+        with pytest.raises(ValueError, match="requires `use_trajectories"):
+            _make_input(ds, trajectory_lag="6h")

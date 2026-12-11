@@ -8,6 +8,7 @@
 # nor does it submit to any jurisdiction.
 
 
+import datetime
 import json
 import logging
 import warnings
@@ -15,6 +16,7 @@ from functools import cached_property
 from typing import Any
 
 import numpy as np
+from anemoi.utils.dates import as_timedelta
 
 from anemoi.inference.config.utils import multi_datasets_config
 from anemoi.inference.context import Context
@@ -42,6 +44,7 @@ class DatasetInput(Input):
         open_dataset_kwargs: dict[str, Any],
         grid_indices: Any = None,
         use_trajectories: bool = False,
+        trajectory_lag: str | int | datetime.timedelta | None = None,
         **kwargs: Any,
     ) -> None:
         """Initialize the DatasetInput.
@@ -61,6 +64,11 @@ class DatasetInput(Input):
         use_trajectories : bool
             Whether to expect dataset as a trajectory (i.e. with a `step / forecast` dimension),
             and to get multiple dates from within a single trajectory.
+        trajectory_lag : str | int | datetime.timedelta | None
+            Only with `use_trajectories`. Read every date, including the initial conditions,
+            from the single run started `trajectory_lag` before the reference date (e.g. `3h`),
+            instead of step 0 of the runs at the initial dates. For models whose input
+            times are not all run base dates (e.g. 10-minute inputs from 3-hourly runs).
         **kwargs : Any
             Additional keyword arguments.
         """
@@ -87,6 +95,9 @@ class DatasetInput(Input):
 
         self.grid_indices = slice(None) if grid_indices is None else grid_indices
         self.use_trajectories = use_trajectories
+        self.trajectory_lag = None if trajectory_lag is None else as_timedelta(trajectory_lag)
+        if self.trajectory_lag is not None and not use_trajectories:
+            raise ValueError("`trajectory_lag` requires `use_trajectories: true`")
 
         has_pre_processors = bool(self._pre_processor_confs) or (
             hasattr(context, "pre_processors") and bool(context.pre_processors.get(self.dataset_name, []))
@@ -349,7 +360,45 @@ class DatasetInput(Input):
         """
         if not self.use_trajectories:
             return self._load_basedates(dates)
+        if self.trajectory_lag is not None:
+            return self._load_lagged_trajectory(dates, base_date=base_date)
         return self._load_trajectories(dates, base_date=base_date)
+
+    def _load_lagged_trajectory(self, dates: list[Date], base_date: Date) -> Any:
+        """Load all the given dates from the run started `trajectory_lag` before `base_date`.
+
+        Parameters
+        ----------
+        dates : List[Any]
+            List of dates for which to load the data.
+        base_date : Any
+            The reference date of the forecast.
+
+        Returns
+        -------
+        Any
+            The loaded data, (dates, variables, ensemble, cells).
+        """
+        run_date = np.datetime64(base_date) - np.timedelta64(self.trajectory_lag)
+        run_idx = self._find_index_for_date(run_date)
+        n_steps = self.ds.shape[3]
+        step_frequency = np.timedelta64(self.ds.step_frequency)
+
+        step_index = []
+        for d in dates:
+            offset = np.datetime64(d) - run_date
+            if offset % step_frequency:
+                raise ValueError(f"Date {d} is not on a step of the run {run_date} (steps every {step_frequency})")
+            step = int(offset // step_frequency)
+            if not 0 <= step < n_steps:
+                raise ValueError(
+                    f"Date {d} is step {step} of the run {run_date}, outside the dataset's {n_steps} steps"
+                )
+            step_index.append(step)
+
+        LOG.info("Loading data from trajectory at base_date=%s, steps=%s", run_date, step_index)
+        # One step at a time, as slices: dataset indexing with lists can be unreliable.
+        return np.stack([self.ds[run_idx, :, :, s : s + 1][:, :, 0] for s in step_index], axis=0)
 
 
 @input_registry.register("dataset")
@@ -369,6 +418,7 @@ class DatasetInputArgsKwargs(DatasetInput):
         grid_indices=None,
         purpose: str | None = None,
         use_trajectories: bool = False,
+        trajectory_lag: str | int | datetime.timedelta | None = None,
         **kwargs: Any,
     ) -> None:
         """Initialize the DatasetInputArgsKwargs.
@@ -384,6 +434,8 @@ class DatasetInputArgsKwargs(DatasetInput):
         use_trajectories : bool
             Whether to expect dataset as a trajectory (i.e. with a `step / forecast` dimension),
             and to get multiple dates from within a single trajectory.
+        trajectory_lag : str | int | datetime.timedelta | None
+            Read every date from the run started this long before the reference date.
         """
 
         check_variables_compatibility = multi_datasets_config(
@@ -419,6 +471,7 @@ class DatasetInputArgsKwargs(DatasetInput):
             open_dataset_kwargs=kwargs,
             purpose=purpose,
             use_trajectories=use_trajectories,
+            trajectory_lag=trajectory_lag,
         )
 
 
